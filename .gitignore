@@ -226,3 +226,5 @@ __marimo__/
 .streamlit/secrets.toml
 
 yolov8n.pt
+
+data/

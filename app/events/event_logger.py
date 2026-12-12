@@ -1,35 +1,45 @@
 
-import json
 from datetime import datetime, timezone
-from pathlib import Path
+
+from app.database.connection import SessionLocal
+from app.database.models import SecurityEvent
 
 
 class EventLogger:
-    """Persist security events as JSON Lines."""
-
-    def __init__(self, log_file="logs/events.jsonl"):
-        self.log_file = Path(log_file)
-        self.log_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
+    """Persist security events in the SQLite database."""
 
     def log(self, event):
-        """Add a timestamp and persist an event."""
+        """Save a security event and return the stored record."""
 
-        record = {
-            **event,
-            "timestamp": datetime.now(
-                timezone.utc
-            ).isoformat()
-        }
+        timestamp = datetime.now(timezone.utc)
 
-        with self.log_file.open(
-            "a",
-            encoding="utf-8"
-        ) as file:
-            file.write(
-                json.dumps(record, ensure_ascii=False) + "\n"
+        db = SessionLocal()
+
+        try:
+            record = SecurityEvent(
+                event_type=event["event_type"],
+                track_id=event["track_id"],
+                label=event["label"],
+                snapshot_path=event.get("snapshot_path"),
+                timestamp=timestamp
             )
 
-        return record
+            db.add(record)
+            db.commit()
+            db.refresh(record)
+
+            return {
+                "id": record.id,
+                "event_type": record.event_type,
+                "track_id": record.track_id,
+                "label": record.label,
+                "snapshot_path": record.snapshot_path,
+                "timestamp": record.timestamp.isoformat()
+            }
+
+        except Exception:
+            db.rollback()
+            raise
+
+        finally:
+            db.close()

@@ -1,55 +1,98 @@
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
-import json
-
+from app.database.connection import Base
+from app.database.models import SecurityEvent
 from app.events.event_logger import EventLogger
 
 
-def test_event_logger_creates_jsonl_file(tmp_path):
-    log_file = tmp_path / "events.jsonl"
+def create_test_database():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool
+    )
 
-    logger = EventLogger(log_file)
+    Base.metadata.create_all(bind=engine)
 
-    event = {
+    test_session = sessionmaker(
+        autocommit=False,
+        autoflush=False,
+        bind=engine
+    )
+
+    return engine, test_session
+
+
+def test_event_logger_saves_event(monkeypatch):
+    engine, test_session = create_test_database()
+
+    monkeypatch.setattr(
+        "app.events.event_logger.SessionLocal",
+        test_session
+    )
+
+    logger = EventLogger()
+
+    result = logger.log({
         "event_type": "zone_entry",
         "track_id": 1,
         "label": "person"
-    }
+    })
 
-    logger.log(event)
+    assert result["id"] == 1
+    assert result["event_type"] == "zone_entry"
+    assert result["track_id"] == 1
+    assert result["label"] == "person"
+    assert result["timestamp"] is not None
 
-    assert log_file.exists()
+    db = test_session()
+    try:
+        record = db.query(SecurityEvent).first()
 
-    with log_file.open(encoding="utf-8") as file:
-        record = json.loads(file.readline())
+        assert record is not None
+        assert record.event_type == "zone_entry"
+        assert record.track_id == 1
+    finally:
+        db.close()
+        engine.dispose()
 
-    assert record["event_type"] == "zone_entry"
-    assert record["track_id"] == 1
-    assert record["label"] == "person"
-    assert "timestamp" in record
 
+def test_event_logger_saves_multiple_events(monkeypatch):
+    engine, test_session = create_test_database()
 
-def test_event_logger_appends_multiple_events(tmp_path):
-    log_file = tmp_path / "events.jsonl"
+    monkeypatch.setattr(
+        "app.events.event_logger.SessionLocal",
+        test_session
+    )
 
-    logger = EventLogger(log_file)
+    logger = EventLogger()
 
     logger.log({
         "event_type": "zone_entry",
-        "track_id": 1
+        "track_id": 1,
+        "label": "person"
     })
 
     logger.log({
         "event_type": "zone_exit",
-        "track_id": 1
+        "track_id": 1,
+        "label": "person"
     })
 
-    with log_file.open(encoding="utf-8") as file:
-        records = [
-            json.loads(line)
-            for line in file
-        ]
+    db = test_session()
+    try:
+        records = (
+            db.query(SecurityEvent)
+            .order_by(SecurityEvent.id)
+            .all()
+        )
 
-    assert len(records) == 2
-    assert records[0]["event_type"] == "zone_entry"
-    assert records[1]["event_type"] == "zone_exit"
+        assert len(records) == 2
+        assert records[0].event_type == "zone_entry"
+        assert records[1].event_type == "zone_exit"
+    finally:
+        db.close()
+        engine.dispose()
